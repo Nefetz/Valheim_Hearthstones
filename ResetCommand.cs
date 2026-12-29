@@ -7,7 +7,7 @@ namespace Hearthstone
     internal class ResetCommand : ConsoleCommand
     {
         public override string Name => "hearthstone_reset";
-        public override string Help => "Resets the hearthstone cooldown";
+        public override string Help => "Resets the hearthstone cooldowns";
         public override bool OnlyServer => true;
 
         public override void Run(string[] args)
@@ -15,8 +15,8 @@ namespace Hearthstone
             if (!Player.m_localPlayer)
                 return;
 
-            HearthstoneUse.ResetCooldown(Player.m_localPlayer);
-            Console.instance.Print("Hearthstone cooldown reset");
+            HearthstoneUse.ResetCooldowns(Player.m_localPlayer);
+            Console.instance.Print("Hearthstone cooldowns reset");
         }
     }
 }

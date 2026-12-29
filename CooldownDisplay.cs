@@ -28,9 +28,9 @@ namespace Hearthstone
                 if (!HearthstoneUse.IsHearthstone(item))
                     continue;
 
-                var cooldown = HearthstoneUse.GetCooldownText(Player.m_localPlayer);
+                var cooldown = HearthstoneUse.GetCooldownText(Player.m_localPlayer, item);
                 if (cooldown == null)
-                    return;
+                    continue;
 
                 var index = item.m_gridPos.y * ___m_width + item.m_gridPos.x;
                 if (index < 0 || index >= ___m_elements.Count)
@@ -74,9 +74,9 @@ namespace Hearthstone
                 if (!HearthstoneUse.IsHearthstone(item))
                     continue;
 
-                var cooldown = HearthstoneUse.GetCooldownText(player);
+                var cooldown = HearthstoneUse.GetCooldownText(player, item);
                 if (cooldown == null)
-                    return;
+                    continue;
 
                 if (item.m_gridPos.x >= ___m_elements.Count)
                     continue;

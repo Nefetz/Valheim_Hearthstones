@@ -7,7 +7,14 @@ namespace Hearthstone
     [HarmonyPatch(typeof(Player), "OnDamaged")]
     internal static class InterruptPatch
     {
-        private static void Postfix(Player __instance) => HearthstoneUse.Interrupt(__instance);
+        private static void Postfix(Player __instance, HitData hit)
+        {
+            // Drowning is exactly when you need to get back on board.
+            if (HearthstoneUse.CastingShipStone && hit.m_hitType == HitData.HitType.Drowning)
+                return;
+
+            HearthstoneUse.Interrupt(__instance);
+        }
     }
 
     // Looks at the controls instead of the position, so standing on a sailing ship is fine.
@@ -16,6 +23,10 @@ namespace Hearthstone
     {
         private static void Postfix(Player __instance, bool jump, bool dodge)
         {
+            // Someone who fell overboard has to keep swimming.
+            if (HearthstoneUse.CastingShipStone && __instance.IsSwimming())
+                return;
+
             // The move direction also covers auto-run.
             if (HearthstoneUse.Casting && (jump || dodge || __instance.GetMoveDir() != Vector3.zero))
                 HearthstoneUse.Interrupt(__instance);

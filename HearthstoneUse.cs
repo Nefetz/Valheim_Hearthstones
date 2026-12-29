@@ -15,8 +15,10 @@ namespace Hearthstone
         internal const string CastingToken = "$msg_hs_casting";
         internal const string InterruptedToken = "$msg_hs_interrupted";
 
-        // Stored on the character, shared by both stones, so relogging or crafting another doesn't reset it.
+        // Stored on the character, so relogging or crafting another stone doesn't reset it.
+        // The two stones that lead home share one cooldown, and so do the two that lead to a ship.
         private const string LastUseKey = "mods.hearthstone.lastuse";
+        private const string LastShipUseKey = "mods.hearthstone.lastuse.ship";
 
         // The running cast; no stone means not casting.
         private static ItemDrop.ItemData s_stone;
@@ -24,6 +26,7 @@ namespace Hearthstone
         private static float s_castStart;
 
         internal static bool Casting => s_stone != null;
+        internal static bool CastingShipStone => Casting && IsShipStone(s_stone);
         internal static float CastProgress =>
             Mathf.Clamp01((Time.time - s_castStart) / Mathf.Max(0.01f, Plugin.CastSeconds.Value));
 
@@ -41,18 +44,30 @@ namespace Hearthstone
 
             // The item may be in an open chest; it only works from the player's own inventory.
             if (!Casting && __instance is Player player && player == Player.m_localPlayer && player.GetInventory().ContainsItem(item))
-                StartCast(player, item);
+            {
+                // Looking at a ship binds the ship stone to it instead of travelling.
+                if (!IsShipStone(item) || !ShipBinding.HandleUse(player, item))
+                    StartCast(player, item);
+            }
 
             return false;
         }
 
         internal static bool IsHearthstone(ItemDrop.ItemData item) =>
-            item.m_shared.m_name == Plugin.BasicToken || item.m_shared.m_name == Plugin.MoltenToken;
+            item.m_shared.m_name == Plugin.BasicToken || item.m_shared.m_name == Plugin.MoltenToken || IsShipStone(item);
 
-        /// <summary>The time left as text, or null if the stones are ready.</summary>
-        internal static string GetCooldownText(Player player)
+        internal static bool IsShipStone(ItemDrop.ItemData item) =>
+            item.m_shared.m_name == Plugin.ShipToken || item.m_shared.m_name == Plugin.MoltenShipToken;
+
+        private static bool IsMolten(ItemDrop.ItemData item) =>
+            item.m_shared.m_name == Plugin.MoltenToken || item.m_shared.m_name == Plugin.MoltenShipToken;
+
+        private static string CooldownKey(ItemDrop.ItemData stone) => IsShipStone(stone) ? LastShipUseKey : LastUseKey;
+
+        /// <summary>The time left as text, or null if the stone is ready.</summary>
+        internal static string GetCooldownText(Player player, ItemDrop.ItemData stone)
         {
-            var remaining = RemainingCooldown(player);
+            var remaining = RemainingCooldown(player, stone);
             if (remaining <= TimeSpan.Zero)
                 return null;
 
@@ -65,12 +80,15 @@ namespace Hearthstone
         private static void StartCast(Player player, ItemDrop.ItemData stone)
         {
             // Check up front, so nobody waits for a cast that can't work.
-            if (player.IsTeleporting() || !CanTeleportHome(player, stone, out _))
+            if (player.IsTeleporting() || !CanTeleport(player, stone))
                 return;
 
             s_stone = stone;
             s_caster = player;
             s_castStart = Time.time;
+
+            if (IsShipStone(stone))
+                ShipTravel.StartSearch(ShipBinding.GetShipId(stone));
 
             if (InventoryGui.IsVisible())
                 InventoryGui.instance.Hide();
@@ -93,14 +111,39 @@ namespace Hearthstone
                 return;
             }
 
+            // The server doesn't know this ship: it was destroyed or is in another world.
+            if (IsShipStone(stone) && ShipTravel.IsMissing)
+            {
+                StopCast();
+                Show(player, ShipTravel.MissingToken);
+                return;
+            }
+
             if (CastProgress < 1f)
+                return;
+
+            // With a short cast time, the server's answer can take a little longer.
+            if (IsShipStone(stone) && !ShipTravel.HasAnswer && Time.time - s_castStart < Plugin.CastSeconds.Value + 5f)
                 return;
 
             StopCast();
 
             // Check again: the player may have picked up ore or sat down in the meantime.
-            if (CanTeleportHome(player, stone, out var target) && player.TeleportTo(target, player.transform.rotation, true))
-                player.m_customData[LastUseKey] = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+            if (!CanTeleport(player, stone))
+                return;
+
+            var arrived = IsShipStone(stone) ? ShipTravel.TryStart(player) : TryTeleportHome(player);
+            if (arrived)
+                player.m_customData[CooldownKey(stone)] = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static bool TryTeleportHome(Player player)
+        {
+            if (TryGetSpawnPoint(out var target))
+                return player.TeleportTo(target, player.transform.rotation, true);
+
+            Show(player, NoSpawnToken);
+            return false;
         }
 
         internal static void Interrupt(Player player)
@@ -112,6 +155,9 @@ namespace Hearthstone
             Show(player, InterruptedToken);
         }
 
+        /// <summary>For a trip that failed after it started.</summary>
+        internal static void RefundShipCooldown(Player player) => player.m_customData.Remove(LastShipUseKey);
+
         private static void StopCast()
         {
             s_stone = null;
@@ -119,11 +165,9 @@ namespace Hearthstone
         }
 
         /// <summary>Tells the player why, if the answer is no.</summary>
-        private static bool CanTeleportHome(Player player, ItemDrop.ItemData stone, out Vector3 target)
+        private static bool CanTeleport(Player player, ItemDrop.ItemData stone)
         {
-            target = Vector3.zero;
-
-            var cooldown = GetCooldownText(player);
+            var cooldown = GetCooldownText(player, stone);
             if (cooldown != null)
             {
                 Show(player, $"{CooldownToken} ({cooldown})");
@@ -138,27 +182,25 @@ namespace Hearthstone
             }
 
             // Same check portals use (true = stone portal). A few special items are blocked either way.
-            var allowAllItems = stone.m_shared.m_name == Plugin.MoltenToken || Plugin.IgnorePortalRestrictions.Value;
+            var allowAllItems = IsMolten(stone) || Plugin.IgnorePortalRestrictions.Value;
             if (!player.IsTeleportable(allowAllItems))
             {
                 Show(player, "$msg_noteleport");
                 return false;
             }
 
-            if (!TryGetSpawnPoint(out target))
-            {
-                Show(player, NoSpawnToken);
-                return false;
-            }
-
             return true;
         }
 
-        internal static void ResetCooldown(Player player) => player.m_customData.Remove(LastUseKey);
-
-        private static TimeSpan RemainingCooldown(Player player)
+        internal static void ResetCooldowns(Player player)
         {
-            if (!player.m_customData.TryGetValue(LastUseKey, out var raw)
+            player.m_customData.Remove(LastUseKey);
+            player.m_customData.Remove(LastShipUseKey);
+        }
+
+        private static TimeSpan RemainingCooldown(Player player, ItemDrop.ItemData stone)
+        {
+            if (!player.m_customData.TryGetValue(CooldownKey(stone), out var raw)
                 || !long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks))
                 return TimeSpan.Zero;
 
@@ -168,7 +210,8 @@ namespace Hearthstone
             if (elapsed < TimeSpan.Zero)
                 return TimeSpan.Zero;
 
-            return TimeSpan.FromMinutes(Plugin.CooldownMinutes.Value) - elapsed;
+            var minutes = IsShipStone(stone) ? Plugin.ShipCooldownMinutes.Value : Plugin.CooldownMinutes.Value;
+            return TimeSpan.FromMinutes(minutes) - elapsed;
         }
 
         // Same order as respawning: claimed bed first, otherwise the start temple.
@@ -190,7 +233,7 @@ namespace Hearthstone
             return false;
         }
 
-        private static void Show(Player player, string text) =>
+        internal static void Show(Player player, string text) =>
             player.Message(MessageHud.MessageType.Center, text);
     }
 }
