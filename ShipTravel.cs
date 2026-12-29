@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using HarmonyLib;
 using Jotunn.Entities;
 using UnityEngine;
@@ -21,6 +22,9 @@ namespace Hearthstone
         private static bool s_travelling;
         private static float s_travelStart;
 
+        // 0 for the owner of the stone; everyone who comes along gets another spot on deck.
+        private static int s_guestIndex;
+
         private static ShipLocator.Entry Location => ShipLocator.Get(s_shipId);
 
         // Only an answer since the cast began counts.
@@ -35,6 +39,7 @@ namespace Hearthstone
             s_shipId = shipId;
             s_searchStart = Time.time;
             s_travelling = false;
+            s_guestIndex = 0;
             ShipLocator.Refresh(shipId, 0f);
         }
 
@@ -58,6 +63,22 @@ namespace Hearthstone
 
             s_travelling = true;
             s_travelStart = Time.time;
+            GroupTravel.Depart(s_shipId, Location.Ship, Location.Position);
+            return true;
+        }
+
+        /// <summary>Follows someone else's stone. The caster already knows where the ship is.</summary>
+        internal static bool TryStartAsGuest(Player player, string shipId, ZDOID ship, Vector3 position, int index)
+        {
+            if (!player.TeleportTo(position + Vector3.up * 2f, player.transform.rotation, true))
+                return false;
+
+            StartSearch(shipId);
+            Location.Ship = ship;
+            Location.Position = position;
+            s_guestIndex = index;
+            s_travelling = true;
+            s_travelStart = Time.time;
             return true;
         }
 
@@ -78,6 +99,31 @@ namespace Hearthstone
             }
 
             return helm + up * 0.1f;
+        }
+
+        /// <summary>Spreads guests over the deck, so they don't push each other overboard.</summary>
+        private static Vector3 GetGuestPosition(Ship ship, int index)
+        {
+            var helm = ship.m_shipControlls.m_attachPoint.position;
+            var up = ship.transform.up;
+            var body = ship.GetComponent<Rigidbody>();
+            var mask = LayerMask.GetMask("vehicle");
+            var spots = new List<Vector3>();
+
+            for (var distance = 1.9f; distance < 6f; distance += 0.8f)
+            {
+                foreach (var side in new[] { 0f, 0.6f, -0.6f })
+                {
+                    var above = helm + ship.transform.forward * distance + ship.transform.right * side + up * 1.5f;
+
+                    // Skip slopes, and anything higher than the helm, such as a mast or a railing.
+                    if (Physics.Raycast(above, -up, out var hit, 4f, mask) && hit.rigidbody == body
+                        && Vector3.Dot(hit.normal, up) > 0.7f && hit.distance > 1.1f)
+                        spots.Add(hit.point + up * 0.1f);
+                }
+            }
+
+            return spots.Count > 0 ? spots[(index - 1) % spots.Count] : GetDeckPosition(ship);
         }
 
         [HarmonyPatch(typeof(Game), "Start")]
@@ -103,7 +149,7 @@ namespace Hearthstone
                 var ship = FindLoadedShip();
                 if (ship)
                 {
-                    ___m_teleportTargetPos = GetDeckPosition(ship);
+                    ___m_teleportTargetPos = s_guestIndex > 0 ? GetGuestPosition(ship, s_guestIndex) : GetDeckPosition(ship);
                     var forward = ship.transform.forward;
                     forward.y = 0f;
                     ___m_teleportTargetRot = Quaternion.LookRotation(forward);
@@ -116,7 +162,8 @@ namespace Hearthstone
                     s_travelling = false;
                     ___m_teleportTargetPos = ___m_teleportFromPos;
                     ___m_teleportTargetRot = ___m_teleportFromRot;
-                    HearthstoneUse.RefundShipCooldown(__instance);
+                    if (s_guestIndex == 0)
+                        HearthstoneUse.RefundShipCooldown(__instance);
                     HearthstoneUse.Show(__instance, MissingToken);
                     return;
                 }

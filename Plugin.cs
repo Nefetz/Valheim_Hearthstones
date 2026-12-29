@@ -13,12 +13,12 @@ namespace Hearthstone
 {
     [BepInPlugin(Guid, "Hearthstone", Version)]
     [BepInDependency(Jotunn.Main.ModGuid)]
-    // The mod adds an item, so server and all clients need it.
+    // The mod adds items and a piece, so server and all clients need it.
     [NetworkCompatibility(CompatibilityLevel.EveryoneMustHaveMod, VersionStrictness.Minor)]
     public class Plugin : BaseUnityPlugin
     {
         public const string Guid = "mods.hearthstone";
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
 
         // Prefab names are saved into worlds and characters: renaming one deletes existing stones.
         private const string BasicPrefab = "HS_Hearthstone";
@@ -36,6 +36,7 @@ namespace Hearthstone
         internal static ConfigEntry<float> ShipCooldownMinutes;
         internal static ConfigEntry<float> CastSeconds;
         internal static ConfigEntry<bool> IgnorePortalRestrictions;
+        internal static ConfigEntry<float> HubRange;
         internal static ConfigEntry<bool> ShowShipOnMap;
 
         internal static Sprite ShipPinIcon { get; private set; }
@@ -57,6 +58,10 @@ namespace Hearthstone
             IgnorePortalRestrictions = Config.Bind("General", "IgnorePortalRestrictions", false,
                 new ConfigDescription("Let the Hearthstone and the Seafarer's Hearthstone carry ores and metals too. The molten stones always can.",
                     null, synced));
+
+            HubRange = Config.Bind("General", "HubRange", 4f,
+                new ConfigDescription("Radius in meters around a Hearthstone Hub in which everyone travels along.",
+                    new AcceptableValueRange<float>(2f, 30f), synced));
 
             // Personal choice, so not synced.
             ShowShipOnMap = Config.Bind("Map", "ShowShipOnMap", true,
@@ -80,6 +85,9 @@ namespace Hearthstone
 
             ShipBinding.AddTranslations(localization);
             ShipTravel.AddTranslations(localization);
+            HearthHub.AddTranslations(localization);
+            GroupTravel.AddTranslations(localization);
+            CraftLimit.AddTranslations(localization);
 
             CommandManager.Instance.AddConsoleCommand(new ResetCommand());
             PrefabManager.OnVanillaPrefabsAvailable += AddItems;
@@ -91,6 +99,7 @@ namespace Hearthstone
             ShipBinding.Update();
             ShipTravel.UpdateSearch();
             HearthstoneUse.UpdateCast();
+            GroupTravel.UpdateGuest();
         }
 
         private static void AddItems()
@@ -104,7 +113,9 @@ namespace Hearthstone
                 new RequirementConfig("Stone", 5),
                 new RequirementConfig("Flint", 2));
 
+            // The molten stones are made from the stone ones.
             AddStone(MoltenPrefab, MoltenToken, "Grausten", "icon_molten.png",
+                new RequirementConfig(BasicPrefab, 1),
                 new RequirementConfig("MoltenCore", 5));
 
             AddStone(ShipPrefab, ShipToken, "Stone", "icon_ship.png",
@@ -113,8 +124,11 @@ namespace Hearthstone
                 new RequirementConfig("BronzeNails", 5));
 
             AddStone(MoltenShipPrefab, MoltenShipToken, "Grausten", "icon_molten_ship.png",
+                new RequirementConfig(ShipPrefab, 1),
                 new RequirementConfig("MoltenCore", 5),
                 new RequirementConfig("IronNails", 5));
+
+            HearthHub.Register(LoadIcon("icon_hub.png"));
         }
 
         private static void AddStone(string prefab, string token, string model, string icon, params RequirementConfig[] cost)

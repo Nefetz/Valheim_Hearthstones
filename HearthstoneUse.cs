@@ -62,6 +62,9 @@ namespace Hearthstone
         private static bool IsMolten(ItemDrop.ItemData item) =>
             item.m_shared.m_name == Plugin.MoltenToken || item.m_shared.m_name == Plugin.MoltenShipToken;
 
+        private static bool AllowsAllItems(ItemDrop.ItemData stone) =>
+            IsMolten(stone) || Plugin.IgnorePortalRestrictions.Value;
+
         private static string CooldownKey(ItemDrop.ItemData stone) => IsShipStone(stone) ? LastShipUseKey : LastUseKey;
 
         /// <summary>The time left as text, or null if the stone is ready.</summary>
@@ -89,6 +92,9 @@ namespace Hearthstone
 
             if (IsShipStone(stone))
                 ShipTravel.StartSearch(ShipBinding.GetShipId(stone));
+
+            // Near a hub, everyone else in range comes along.
+            GroupTravel.Begin(player, AllowsAllItems(stone));
 
             if (InventoryGui.IsVisible())
                 InventoryGui.instance.Hide();
@@ -119,6 +125,8 @@ namespace Hearthstone
                 return;
             }
 
+            GroupTravel.UpdateCaster(player);
+
             if (CastProgress < 1f)
                 return;
 
@@ -126,21 +134,36 @@ namespace Hearthstone
             if (IsShipStone(stone) && !ShipTravel.HasAnswer && Time.time - s_castStart < Plugin.CastSeconds.Value + 5f)
                 return;
 
-            StopCast();
-
-            // Check again: the player may have picked up ore or sat down in the meantime.
-            if (!CanTeleport(player, stone))
+            if (GroupTravel.IsWaiting)
                 return;
 
-            var arrived = IsShipStone(stone) ? ShipTravel.TryStart(player) : TryTeleportHome(player);
-            if (arrived)
+            // One guest with ore holds up everyone.
+            var blocked = GroupTravel.GetBlockedText();
+            if (blocked != null)
+            {
+                StopCast(blocked);
+                Show(player, blocked);
+                return;
+            }
+
+            // Check again: the player may have picked up ore or sat down in the meantime.
+            if (CanTeleport(player, stone) && (IsShipStone(stone) ? ShipTravel.TryStart(player) : TryTeleportHome(player)))
                 player.m_customData[CooldownKey(stone)] = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+
+            // Guests who are already on their way aren't affected by this.
+            StopCast();
         }
 
         private static bool TryTeleportHome(Player player)
         {
             if (TryGetSpawnPoint(out var target))
-                return player.TeleportTo(target, player.transform.rotation, true);
+            {
+                if (!player.TeleportTo(target, player.transform.rotation, true))
+                    return false;
+
+                GroupTravel.Depart("", ZDOID.None, target);
+                return true;
+            }
 
             Show(player, NoSpawnToken);
             return false;
@@ -158,8 +181,9 @@ namespace Hearthstone
         /// <summary>For a trip that failed after it started.</summary>
         internal static void RefundShipCooldown(Player player) => player.m_customData.Remove(LastShipUseKey);
 
-        private static void StopCast()
+        private static void StopCast(string reasonForGuests = GroupTravel.CalledOffToken)
         {
+            GroupTravel.Cancel(reasonForGuests);
             s_stone = null;
             s_caster = null;
         }
@@ -182,8 +206,7 @@ namespace Hearthstone
             }
 
             // Same check portals use (true = stone portal). A few special items are blocked either way.
-            var allowAllItems = IsMolten(stone) || Plugin.IgnorePortalRestrictions.Value;
-            if (!player.IsTeleportable(allowAllItems))
+            if (!player.IsTeleportable(AllowsAllItems(stone)))
             {
                 Show(player, "$msg_noteleport");
                 return false;

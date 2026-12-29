@@ -44,12 +44,21 @@ namespace Hearthstone
 
         private static void Postfix(Player __instance, ref string name, ref float progress, ref Player.MinorActionData data)
         {
-            if (!HearthstoneUse.Casting || __instance != Player.m_localPlayer)
+            if (__instance != Player.m_localPlayer)
                 return;
 
-            name = HearthstoneUse.CastingToken;
-            progress = HearthstoneUse.CastProgress;
-            data = Shown;
+            if (HearthstoneUse.Casting)
+            {
+                name = HearthstoneUse.CastingToken;
+                progress = HearthstoneUse.CastProgress;
+                data = Shown;
+            }
+            else if (GroupTravel.TryGetInvite(out var text, out var invited))
+            {
+                name = text;
+                progress = invited;
+                data = Shown;
+            }
         }
     }
 }
